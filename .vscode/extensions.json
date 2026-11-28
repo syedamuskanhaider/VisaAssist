@@ -1,0 +1,10 @@
+{
+  "recommendations": [
+    "Dart-Code.flutter",
+    "Dart-Code.dart-code",
+    "Prisma.prisma",
+    "ms-python.python",
+    "dbaeumer.vscode-eslint",
+    "eamodio.gitlens"
+  ]
+}

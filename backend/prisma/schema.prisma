@@ -1,0 +1,262 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  CONSULTANT
+  CLIENT
+}
+
+enum VisaCategory {
+  STUDY
+  VISIT
+  FAMILY_REUNION
+  WORK
+}
+
+enum WorkflowStageKey {
+  FILE_CHECKING
+  NOTARY_PUBLIC_STAMP
+  MOFA_GENERAL_ATTESTATION
+  APOSTILLE_ATTESTATION
+  TRANSLATION
+  FILE_PREPARATION
+  COMPLETION
+}
+
+enum DocumentType {
+  BIRTH_CERTIFICATE
+  NIKKAH_NAMA
+  FRC
+  ID_CARD
+  PASSPORT
+  SUPPORTING
+}
+
+enum DocumentStatus {
+  UPLOADED
+  AI_PRE_SCREENED
+  NEEDS_CORRECTION
+  APPROVED
+}
+
+enum MessageType {
+  TEXT
+  VOICE
+  FILE
+  CHATBOT_HANDOFF
+}
+
+model User {
+  id             String   @id @default(uuid())
+  fullName       String
+  email          String   @unique
+  passwordHash   String?
+  role           UserRole
+  phone          String?
+  cnicNumber     String?
+  passportNumber String?
+  preferredLang  String   @default("EN")
+  isActive       Boolean  @default(false)
+  inviteToken    String?
+  inviteOtp      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  clientApplications    VisaApplication[]      @relation("ClientApplications")
+  consultantAssignments ConsultantAssignment[]
+  uploadedDocuments     Document[]             @relation("UploadedBy")
+  sentMessages          ConversationMessage[]  @relation("MessageSender")
+  notifications         Notification[]
+  auditLogs             AuditLog[]
+}
+
+model VisaApplication {
+  id                 String           @id @default(uuid())
+  clientId           String
+  client             User             @relation("ClientApplications", fields: [clientId], references: [id])
+  category           VisaCategory
+  destinationCountry String
+  currentStage       WorkflowStageKey @default(FILE_CHECKING)
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  consultants     ConsultantAssignment[]
+  stages          ApplicationStage[]
+  stageHistory    StageHistory[]
+  documents       Document[]
+  aiReports       AiVerificationReport[]
+  messages        ConversationMessage[]
+  appointments    Appointment[]
+  apostilleLogs   ApostilleMonitorLog[]
+  chatbotHandoffs ChatbotHandoff[]
+  auditLogs       AuditLog[]
+}
+
+model ConsultantAssignment {
+  id            String          @id @default(uuid())
+  applicationId String
+  application   VisaApplication @relation(fields: [applicationId], references: [id])
+  consultantId  String
+  consultant    User            @relation(fields: [consultantId], references: [id])
+  isLead        Boolean         @default(false)
+  assignedAt    DateTime        @default(now())
+
+  @@unique([applicationId, consultantId])
+}
+
+model ApplicationStage {
+  id            String           @id @default(uuid())
+  applicationId String
+  application   VisaApplication  @relation(fields: [applicationId], references: [id])
+  stageKey      WorkflowStageKey
+  status        String           @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED
+  notes         String?
+  updatedAt     DateTime         @updatedAt
+
+  @@unique([applicationId, stageKey])
+}
+
+model StageHistory {
+  id            String          @id @default(uuid())
+  applicationId String
+  application   VisaApplication @relation(fields: [applicationId], references: [id])
+  stageKey      WorkflowStageKey
+  status        String
+  notes         String?
+  changedBy     String
+  changedAt     DateTime        @default(now())
+}
+
+model Document {
+  id             String         @id @default(uuid())
+  applicationId  String
+  application    VisaApplication @relation(fields: [applicationId], references: [id])
+  docType        DocumentType
+  title          String
+  status         DocumentStatus @default(UPLOADED)
+  currentVersion Int            @default(1)
+  uploadedById   String
+  uploadedBy     User           @relation("UploadedBy", fields: [uploadedById], references: [id])
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  versions      DocumentVersion[]
+  voiceComments DocumentVoiceComment[]
+}
+
+model DocumentVersion {
+  id            String   @id @default(uuid())
+  documentId    String
+  document      Document @relation(fields: [documentId], references: [id])
+  versionNumber Int
+  fileName      String
+  mimeType      String
+  s3Key         String
+  uploadedAt    DateTime @default(now())
+}
+
+model DocumentVoiceComment {
+  id              String   @id @default(uuid())
+  documentId      String
+  document        Document @relation(fields: [documentId], references: [id])
+  authorId        String
+  authorName      String
+  authorRole      UserRole
+  audioS3Key      String
+  durationSeconds Int
+  caption         String?
+  createdAt       DateTime @default(now())
+}
+
+model AiVerificationReport {
+  id                  String          @id @default(uuid())
+  applicationId       String
+  application         VisaApplication @relation(fields: [applicationId], references: [id])
+  extractedFieldsJson Json
+  discrepanciesJson   Json
+  aiExplanation       String
+  consultantNotes     String?
+  consultantDecision  String          @default("PENDING_REVIEW") // PENDING_REVIEW | APPROVED | CORRECTION_REQUESTED
+  isVisibleToClient   Boolean         @default(false)
+  reviewedByName      String?
+  reviewedAt          DateTime?
+  createdAt           DateTime        @default(now())
+}
+
+model ConversationMessage {
+  id            String          @id @default(uuid())
+  applicationId String
+  application   VisaApplication @relation(fields: [applicationId], references: [id])
+  senderId      String
+  sender        User            @relation("MessageSender", fields: [senderId], references: [id])
+  messageType   MessageType     @default(TEXT)
+  textContent   String?
+  language      String          @default("EN") // EN | UR
+  mediaS3Key    String?
+  fileName      String?
+  voiceDuration Int?
+  readByIds     String[]
+  createdAt     DateTime        @default(now())
+}
+
+model ChatbotHandoff {
+  id             String          @id @default(uuid())
+  applicationId  String
+  application    VisaApplication @relation(fields: [applicationId], references: [id])
+  clientId       String
+  queryText      String
+  contextSummary String
+  status         String          @default("OPEN")
+  createdAt      DateTime        @default(now())
+}
+
+model Appointment {
+  id            String          @id @default(uuid())
+  applicationId String
+  application   VisaApplication @relation(fields: [applicationId], references: [id])
+  title         String
+  status        String          @default("NOT_SCHEDULED")
+  scheduledAt   DateTime?
+  requirements  String[]
+  notes         String?
+  createdAt     DateTime        @default(now())
+}
+
+model ApostilleMonitorLog {
+  id            String          @id @default(uuid())
+  applicationId String
+  application   VisaApplication @relation(fields: [applicationId], references: [id])
+  portalUrl     String
+  slotAvailable Boolean         @default(false)
+  statusMessage String
+  checkedAt     DateTime        @default(now())
+}
+
+model Notification {
+  id            String   @id @default(uuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id])
+  applicationId String?
+  type          String
+  title         String
+  body          String
+  isRead        Boolean  @default(false)
+  createdAt     DateTime @default(now())
+}
+
+model AuditLog {
+  id            String          @id @default(uuid())
+  applicationId String
+  application   VisaApplication @relation(fields: [applicationId], references: [id])
+  actorId       String
+  actor         User            @relation(fields: [actorId], references: [id])
+  action        String
+  details       String
+  createdAt     DateTime        @default(now())
+}

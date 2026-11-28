@@ -1,0 +1,31 @@
+# OS & Editors
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+
+# Environment variables & secrets
+.env
+.env.local
+.env.*.local
+
+# Flutter / Dart
+mobile/.dart_tool/
+mobile/.packages
+mobile/build/
+mobile/.flutter-plugins
+mobile/.flutter-plugins-dependencies
+mobile/ios/Pods/
+mobile/android/.gradle/
+mobile/android/local.properties
+
+# Node.js Backend
+backend/node_modules/
+backend/dist/
+backend/uploads/
+
+# Python AI Service
+ai_service/__pycache__/
+ai_service/.venv/
+ai_service/venv/
+ai_service/*.pyc

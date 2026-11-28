@@ -1,0 +1,27 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Visa Assist Mobile (Flutter)",
+      "cwd": "${workspaceFolder}/mobile",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart"
+    },
+    {
+      "name": "Visa Assist Backend (Node.js)",
+      "type": "node",
+      "request": "launch",
+      "cwd": "${workspaceFolder}/backend",
+      "program": "${workspaceFolder}/backend/src/index.js"
+    },
+    {
+      "name": "Visa Assist AI Service (FastAPI)",
+      "type": "debugpy",
+      "request": "launch",
+      "cwd": "${workspaceFolder}/ai_service",
+      "module": "uvicorn",
+      "args": ["main:app", "--reload", "--port", "8000"]
+    }
+  ]
+}

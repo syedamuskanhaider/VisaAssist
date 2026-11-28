@@ -1,0 +1,29 @@
+{
+  "folders": [
+    {
+      "name": "Visa Assist (Root)",
+      "path": "."
+    },
+    {
+      "name": "Mobile Frontend (Flutter)",
+      "path": "mobile"
+    },
+    {
+      "name": "Backend API (Node.js + Prisma)",
+      "path": "backend"
+    },
+    {
+      "name": "AI Service (Python + FastAPI)",
+      "path": "ai_service"
+    }
+  ],
+  "settings": {
+    "editor.formatOnSave": true,
+    "dart.flutterSdkPath": "C:\\src\\flutter",
+    "files.exclude": {
+      "**/.dart_tool": true,
+      "**/node_modules": true,
+      "**/__pycache__": true
+    }
+  }
+}
