@@ -21,7 +21,7 @@ class _ClientManagementScreenState extends State<ClientManagementScreen> {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
-    final filtered = state.applications.where((app) {
+    final filtered = state.visibleApplications.where((app) {
       final matchesCat =
           _categoryFilter == 'All' || app.visaCategory == _categoryFilter;
       final q = _search.trim().toLowerCase();

@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
+import '../../models/user_model.dart';
 import '../../services/app_state.dart';
 
 /// Consultant creates client profile, selects Visa Category + EU Country,
@@ -26,6 +27,7 @@ class _CreateClientApplicationSheetState
   String _visaCategory = AppConstants.visaCategories.first;
   String _country = AppConstants.euDestinationCountries.first;
   final Set<String> _selectedConsultants = {};
+  bool _isLoading = false;
 
   @override
   void initState() {
@@ -44,7 +46,7 @@ class _CreateClientApplicationSheetState
     super.dispose();
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     if (_nameCtrl.text.trim().isEmpty || _emailCtrl.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please enter client name and email.')),
@@ -52,7 +54,9 @@ class _CreateClientApplicationSheetState
       return;
     }
 
-    final invite = context.read<AppState>().createClientAndApplication(
+    setState(() => _isLoading = true);
+
+    final invite = await context.read<AppState>().createClientAndApplication(
       fullName: _nameCtrl.text,
       email: _emailCtrl.text,
       phone: _phoneCtrl.text.isEmpty ? '+92 300 0000000' : _phoneCtrl.text,
@@ -65,6 +69,34 @@ class _CreateClientApplicationSheetState
       assignedConsultantIds: _selectedConsultants.toList(),
     );
 
+    if (!mounted) return;
+    setState(() => _isLoading = false);
+
+    // ── Error from backend ──────────────────────────────────────────────────
+    if (invite.containsKey('error')) {
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.error_outline_rounded, color: Colors.red),
+              SizedBox(width: 8),
+              Expanded(child: Text('Failed to Add Client')),
+            ],
+          ),
+          content: Text(invite['error'] ?? 'Unknown error occurred.'),
+          actions: [
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+
+    // ── Success ─────────────────────────────────────────────────────────────
     Navigator.pop(context);
     showDialog<void>(
       context: context,
@@ -73,7 +105,7 @@ class _CreateClientApplicationSheetState
           children: [
             Icon(Icons.mark_email_read_rounded, color: AppTheme.maroon),
             SizedBox(width: 8),
-            Expanded(child: Text('Client Added & Email Sent')),
+            Expanded(child: Text('Client Added & Saved to Database')),
           ],
         ),
         content: Column(
@@ -118,19 +150,24 @@ class _CreateClientApplicationSheetState
   @override
   Widget build(BuildContext context) {
     final consultants = context.watch<AppState>().consultants;
+    final screenHeight = MediaQuery.of(context).size.height;
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        20,
-        18,
-        20,
-        MediaQuery.of(context).viewInsets.bottom + 20,
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: screenHeight * 0.90,
       ),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          18,
+          20,
+          MediaQuery.of(context).viewInsets.bottom + 20,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
             const Text(
               'Add Client & Create Visa Case',
               style: TextStyle(
@@ -232,41 +269,144 @@ class _CreateClientApplicationSheetState
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             const Text(
-              'Assign Consultants (Multi-Consultant Support)',
+              'Assign Consultants (Select who can access this client)',
               style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
+            const Text(
+              'Only assigned consultants will be able to view and manage this client case.',
+              style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
+            ),
+            const SizedBox(height: 8),
+
+            // Dropdown list containing all registered consultants
+            DropdownButtonFormField<String>(
+              isExpanded: true,
+              initialValue: null,
+              decoration: const InputDecoration(
+                labelText: 'Add Consultant to Case',
+                prefixIcon: Icon(Icons.person_add_alt_1_outlined),
+                hintText: 'Choose from registered consultants...',
+              ),
+              items: consultants.map((c) {
+                final isAlreadyAssigned = _selectedConsultants.contains(c.id);
+                final specLabel = (c.specialization?.isNotEmpty == true)
+                    ? c.specialization!
+                    : c.email;
+                return DropdownMenuItem<String>(
+                  value: c.id,
+                  child: Row(
+                    children: [
+                      Icon(
+                        isAlreadyAssigned
+                            ? Icons.check_circle_rounded
+                            : Icons.person_outline_rounded,
+                        size: 18,
+                        color: isAlreadyAssigned
+                            ? AppTheme.maroon
+                            : AppTheme.textSecondary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '${c.fullName} ($specLabel)',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontWeight: isAlreadyAssigned
+                                ? FontWeight.w700
+                                : FontWeight.normal,
+                            color: isAlreadyAssigned
+                                ? AppTheme.maroon
+                                : AppTheme.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+              onChanged: (consultantId) {
+                if (consultantId != null) {
+                  setState(() {
+                    _selectedConsultants.add(consultantId);
+                  });
+                }
+              },
+            ),
+
+            const SizedBox(height: 10),
+
+            // Visual tags for assigned consultants with remove option
             Wrap(
               spacing: 8,
               runSpacing: 6,
-              children: consultants.map((c) {
-                final selected = _selectedConsultants.contains(c.id);
-                return FilterChip(
-                  label: Text(c.fullName),
-                  selected: selected,
-                  onSelected: (val) {
-                    setState(() {
-                      if (val) {
-                        _selectedConsultants.add(c.id);
-                      } else if (_selectedConsultants.length > 1) {
-                        _selectedConsultants.remove(c.id);
-                      }
-                    });
-                  },
+              children: _selectedConsultants.map((id) {
+                final consultant = consultants.firstWhere(
+                  (c) => c.id == id,
+                  orElse: () => AppUser(
+                    id: id,
+                    fullName: 'Consultant',
+                    email: '',
+                    role: UserRole.consultant,
+                    phone: '',
+                  ),
+                );
+                return Chip(
+                  avatar: CircleAvatar(
+                    backgroundColor: AppTheme.maroon,
+                    child: Text(
+                      consultant.fullName.isNotEmpty
+                          ? consultant.fullName[0].toUpperCase()
+                          : 'C',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  label: Text(consultant.fullName),
+                  deleteIcon: _selectedConsultants.length > 1
+                      ? const Icon(Icons.close_rounded, size: 16)
+                      : null,
+                  onDeleted: _selectedConsultants.length > 1
+                      ? () {
+                          setState(() {
+                            _selectedConsultants.remove(id);
+                          });
+                        }
+                      : null,
+                  backgroundColor: AppTheme.maroonTint,
+                  labelStyle: const TextStyle(
+                    color: AppTheme.maroonDark,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12.5,
+                  ),
                 );
               }).toList(),
             ),
-            const SizedBox(height: 18),
+
+            const SizedBox(height: 20),
             ElevatedButton.icon(
-              onPressed: _submit,
-              icon: const Icon(Icons.send_rounded),
-              label: const Text('Create Client & Send Login Email'),
+              onPressed: _isLoading ? null : _submit,
+              icon: _isLoading
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.send_rounded),
+              label: Text(_isLoading ? 'Saving to Database...' : 'Create Client & Send Login Email'),
             ),
           ],
         ),
       ),
-    );
-  }
+    ),
+  );
+}
 }

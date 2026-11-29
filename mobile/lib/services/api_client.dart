@@ -1,18 +1,44 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import 'api_config.dart';
 
-/// REST + Socket.IO client ready to connect to the Node.js/Express + FastAPI backend.
+/// REST + Socket.IO client connected to the Node.js/Express + MongoDB backend.
 class ApiClient {
+  static const _tokenPrefKey = 'visa_assist_jwt_token';
   final ApiConfig config;
   String? _jwtToken;
   io.Socket? _socket;
 
   ApiClient({required this.config});
 
+  String? get jwtToken => _jwtToken;
+
+  Future<void> initToken() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString(_tokenPrefKey);
+      if (saved != null && saved.isNotEmpty) {
+        _jwtToken = saved;
+      }
+    } catch (_) {}
+  }
+
   void setAuthToken(String? token) {
     _jwtToken = token;
+    _persistToken(token);
+  }
+
+  void _persistToken(String? token) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (token != null && token.isNotEmpty) {
+        await prefs.setString(_tokenPrefKey, token);
+      } else {
+        await prefs.remove(_tokenPrefKey);
+      }
+    } catch (_) {}
   }
 
   Map<String, String> get _headers => {
@@ -31,7 +57,10 @@ class ApiClient {
     }
   }
 
-  Future<Map<String, dynamic>?> postJson(String path, Map<String, dynamic> body) async {
+  Future<Map<String, dynamic>> postJson(
+    String path,
+    Map<String, dynamic> body,
+  ) async {
     try {
       final res = await http
           .post(
@@ -39,12 +68,39 @@ class ApiClient {
             headers: _headers,
             body: jsonEncode(body),
           )
-          .timeout(const Duration(seconds: 8));
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        return jsonDecode(res.body) as Map<String, dynamic>;
-      }
-    } catch (_) {}
-    return null;
+          .timeout(const Duration(seconds: 30));
+
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      decoded['statusCode'] = res.statusCode;
+      return decoded;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Cannot connect to backend server: $e',
+        'networkError': true,
+      };
+    }
+  }
+
+  Future<Map<String, dynamic>> getJson(String path) async {
+    try {
+      final res = await http
+          .get(
+            Uri.parse('${config.backendBaseUrl}$path'),
+            headers: _headers,
+          )
+          .timeout(const Duration(seconds: 10));
+
+      final decoded = jsonDecode(res.body) as Map<String, dynamic>;
+      decoded['statusCode'] = res.statusCode;
+      return decoded;
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Cannot connect to backend server: $e',
+        'networkError': true,
+      };
+    }
   }
 
   void connectSocket({

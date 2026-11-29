@@ -118,7 +118,7 @@ class _ConsultantMessagesHub extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
-    final apps = state.applications;
+    final apps = state.visibleApplications;
 
     return ListView.separated(
       padding: const EdgeInsets.all(16),

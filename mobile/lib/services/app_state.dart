@@ -52,13 +52,30 @@ class AppState extends ChangeNotifier {
   AppState() {
     _seedInitialData();
     _startApostilleMonitorTimer();
+    apiClient.initToken().then((_) {
+      if (apiConfig.useLiveBackend) {
+        ensureAuthenticated();
+      }
+    });
   }
 
   // Getters
   List<AppUser> get consultants =>
       _users.where((u) => u.role == UserRole.consultant).toList();
-  List<AppUser> get clients =>
-      _users.where((u) => u.role == UserRole.client).toList();
+
+  List<AppUser> get clients {
+    if (currentUser == null) return [];
+    if (currentUser!.role == UserRole.consultant) {
+      final assignedClientIds =
+          visibleApplications.map((a) => a.clientId).toSet();
+      return _users
+          .where((u) =>
+              u.role == UserRole.client && assignedClientIds.contains(u.id))
+          .toList();
+    }
+    return _users.where((u) => u.role == UserRole.client && u.id == currentUser!.id).toList();
+  }
+
   List<VisaApplication> get applications => List.unmodifiable(_applications);
   List<ChatbotMessage> get chatbotHistory => List.unmodifiable(_chatbotHistory);
   List<ChatbotHandoffRecord> get chatbotHandoffs =>
@@ -69,7 +86,9 @@ class AppState extends ChangeNotifier {
   List<VisaApplication> get visibleApplications {
     if (currentUser == null) return [];
     if (currentUser!.role == UserRole.consultant) {
-      return _applications;
+      return _applications
+          .where((a) => a.assignedConsultantIds.contains(currentUser!.id))
+          .toList();
     }
     return _applications.where((a) => a.clientId == currentUser!.id).toList();
   }
@@ -147,8 +166,104 @@ class AppState extends ChangeNotifier {
 
   // --- Authentication & Client Activation (FR-05, FR-06, FR-07) ---
 
-  String? loginWithCredentials(String email, String password) {
+  /// Ensures a valid JWT authentication token exists for backend calls.
+  /// If missing or expired, automatically logs in with the current user or lead consultant credentials.
+  Future<bool> ensureAuthenticated() async {
+    if (!apiConfig.useLiveBackend) return true;
+    if (apiClient.jwtToken != null && apiClient.jwtToken!.isNotEmpty) {
+      return true;
+    }
+
+    // Attempt to restore token from storage
+    await apiClient.initToken();
+    if (apiClient.jwtToken != null && apiClient.jwtToken!.isNotEmpty) {
+      return true;
+    }
+
+    // Auto-login with the active user or lead consultant credentials
+    final email = currentUser?.email ?? 'muskan@visaassist.pk';
+    final password = currentUser?.password ?? 'password123';
+
+    try {
+      final res = await apiClient.postJson('/api/auth/login', {
+        'email': email.trim().toLowerCase(),
+        'password': password,
+      });
+
+      if (res['success'] == true && res['token'] != null) {
+        final token = res['token'] as String;
+        apiClient.setAuthToken(token);
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  Future<String?> loginWithCredentials(String email, String password) async {
     final normalized = email.trim().toLowerCase();
+
+    // 1. Live Backend API integration
+    if (apiConfig.useLiveBackend) {
+      final res = await apiClient.postJson('/api/auth/login', {
+        'email': normalized,
+        'password': password,
+      });
+
+      if (res['success'] == true) {
+        final token = res['token'] as String?;
+        apiClient.setAuthToken(token);
+
+        final uJson = res['user'] as Map<String, dynamic>;
+        final roleStr = uJson['role']?.toString().toUpperCase();
+        final role =
+            roleStr == 'CONSULTANT' ? UserRole.consultant : UserRole.client;
+
+        final liveUser = AppUser(
+          id: uJson['id']?.toString() ??
+              uJson['_id']?.toString() ??
+              'u-live',
+          fullName: uJson['fullName']?.toString() ?? 'User',
+          email: uJson['email']?.toString() ?? normalized,
+          role: role,
+          phone: uJson['phone']?.toString() ?? '',
+          specialization: uJson['specialization']?.toString(),
+          cnicNumber: uJson['cnicNumber']?.toString(),
+          passportNumber: uJson['passportNumber']?.toString(),
+          isActive: uJson['isActive'] == true,
+          password: password,
+        );
+
+        final idx =
+            _users.indexWhere((u) => u.email.toLowerCase() == normalized);
+        if (idx != -1) {
+          _users[idx] = liveUser;
+        } else {
+          _users.add(liveUser);
+        }
+
+        currentUser = liveUser;
+
+        if (res['application'] != null) {
+          _syncApplicationFromJson(res['application'] as Map<String, dynamic>);
+        }
+
+        if (role == UserRole.consultant) {
+          await syncClientsFromBackend();
+        }
+
+        final apps = visibleApplications;
+        if (apps.isNotEmpty) {
+          selectedApplicationId = apps.first.id;
+        }
+
+        notifyListeners();
+        return null;
+      } else if (res['networkError'] != true && res['message'] != null) {
+        return res['message'].toString();
+      }
+    }
+
+    // 2. Offline / local fallback
     for (final u in _users) {
       if (u.email.toLowerCase() == normalized) {
         if (!u.isActive) {
@@ -169,7 +284,16 @@ class AppState extends ChangeNotifier {
     return 'No account found with this email.';
   }
 
-  void quickDemoLogin(UserRole role) {
+  Future<void> quickDemoLogin(UserRole role) async {
+    final email = role == UserRole.consultant
+        ? 'muskan@visaassist.pk'
+        : 'hamza.tariq@gmail.com';
+
+    if (apiConfig.useLiveBackend) {
+      final err = await loginWithCredentials(email, 'password123');
+      if (err == null) return;
+    }
+
     currentUser = _users.firstWhere((u) => u.role == role && u.isActive);
     final apps = visibleApplications;
     if (apps.isNotEmpty) {
@@ -181,22 +305,73 @@ class AppState extends ChangeNotifier {
   void logout() {
     currentUser = null;
     selectedApplicationId = null;
+    apiClient.setAuthToken(null);
     apiClient.disposeSocket();
     notifyListeners();
   }
 
   /// Client opens email invitation link / token + OTP and sets password.
-  String? activateClientAccount({
+  Future<String?> activateClientAccount({
     required String emailOrToken,
     required String otp,
     required String newPassword,
-  }) {
-    final input = emailOrToken.trim().toLowerCase();
+  }) async {
+    final input = emailOrToken.trim();
+
+    if (apiConfig.useLiveBackend) {
+      final res = await apiClient.postJson('/api/auth/activate', {
+        'email': input.contains('@') ? input.toLowerCase() : '',
+        'inviteToken': !input.contains('@') ? input : '',
+        'inviteOtp': otp.trim(),
+        'password': newPassword.trim(),
+      });
+
+      if (res['success'] == true) {
+        final token = res['token'] as String?;
+        apiClient.setAuthToken(token);
+
+        final uJson = res['user'] as Map<String, dynamic>;
+        final activatedUser = AppUser(
+          id: uJson['id']?.toString() ??
+              uJson['_id']?.toString() ??
+              'cli-live',
+          fullName: uJson['fullName']?.toString() ?? 'Client',
+          email: uJson['email']?.toString() ?? input,
+          role: UserRole.client,
+          phone: uJson['phone']?.toString() ?? '',
+          isActive: true,
+        );
+
+        final idx = _users.indexWhere((u) =>
+            u.email.toLowerCase() == activatedUser.email.toLowerCase());
+        if (idx != -1) {
+          _users[idx] = activatedUser;
+        } else {
+          _users.add(activatedUser);
+        }
+
+        currentUser = activatedUser;
+
+        if (res['application'] != null) {
+          _syncApplicationFromJson(res['application'] as Map<String, dynamic>);
+        }
+
+        notifyListeners();
+        return null;
+      }
+
+      // Always return error when backend is enabled — no silent local fallback
+      return res['networkError'] == true
+          ? 'Cannot connect to server. Make sure the backend is running on port 5000.'
+          : res['message']?.toString() ?? 'Activation failed. Check email and OTP.';
+    }
+
+    final lower = input.toLowerCase();
     final idx = _users.indexWhere(
       (u) =>
           u.role == UserRole.client &&
-          (u.email.toLowerCase() == input ||
-              (u.inviteToken?.toLowerCase() == input)),
+          (u.email.toLowerCase() == lower ||
+              (u.inviteToken?.toLowerCase() == lower)),
     );
     if (idx == -1) {
       return 'Invalid invitation link or client email.';
@@ -233,9 +408,86 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  /// Register a new consultant account
+  Future<String?> registerConsultantAccount({
+    required String fullName,
+    required String email,
+    required String password,
+    String? phone,
+    String? specialization,
+  }) async {
+    final normalized = email.trim().toLowerCase();
+
+    if (apiConfig.useLiveBackend) {
+      final res = await apiClient.postJson('/api/auth/register-consultant', {
+        'fullName': fullName.trim(),
+        'email': normalized,
+        'password': password,
+        'phone': phone ?? '',
+        'specialization': specialization ?? 'General EU Visa Consultant',
+      });
+
+      if (res['success'] == true) {
+        final token = res['token'] as String?;
+        apiClient.setAuthToken(token);
+
+        final uJson = res['user'] as Map<String, dynamic>;
+        final newConsultant = AppUser(
+          id: uJson['id']?.toString() ??
+              uJson['_id']?.toString() ??
+              'con-${DateTime.now().millisecondsSinceEpoch}',
+          fullName: uJson['fullName']?.toString() ?? fullName.trim(),
+          email: uJson['email']?.toString() ?? normalized,
+          role: UserRole.consultant,
+          phone: uJson['phone']?.toString() ?? phone ?? '',
+          specialization:
+              uJson['specialization']?.toString() ?? specialization,
+          isActive: true,
+        );
+
+        _users.add(newConsultant);
+        currentUser = newConsultant;
+        await syncClientsFromBackend();
+        notifyListeners();
+        return null;
+      } else if (res['networkError'] != true && res['message'] != null) {
+        return res['message'].toString();
+      }
+    }
+
+    if (_users.any((u) => u.email.toLowerCase() == normalized)) {
+      return 'An account with this email already exists.';
+    }
+    if (password.trim().length < 6) {
+      return 'Password must be at least 6 characters.';
+    }
+
+    final newConsultant = AppUser(
+      id: 'con-${DateTime.now().millisecondsSinceEpoch}',
+      fullName: fullName.trim(),
+      email: normalized,
+      role: UserRole.consultant,
+      phone: phone?.trim() ?? '',
+      specialization: specialization?.trim().isNotEmpty == true
+          ? specialization!.trim()
+          : 'General EU Visa Consultant',
+      password: password.trim(),
+      isActive: true,
+    );
+
+    _users.add(newConsultant);
+    currentUser = newConsultant;
+    final apps = visibleApplications;
+    if (apps.isNotEmpty) {
+      selectedApplicationId = apps.first.id;
+    }
+    notifyListeners();
+    return null;
+  }
+
   // --- Consultant: Create Client, Invite via Email & Create Application (FR-01 to FR-08) ---
 
-  Map<String, String> createClientAndApplication({
+  Future<Map<String, String>> createClientAndApplication({
     required String fullName,
     required String email,
     required String phone,
@@ -244,7 +496,76 @@ class AppState extends ChangeNotifier {
     required String visaCategory,
     required String destinationCountry,
     required List<String> assignedConsultantIds,
-  }) {
+  }) async {
+    // 1. Live Backend API integration — NO silent fallback
+    if (apiConfig.useLiveBackend) {
+      await ensureAuthenticated();
+
+      var res = await apiClient.postJson('/api/clients', {
+        'fullName': fullName.trim(),
+        'email': email.trim().toLowerCase(),
+        'phone': phone.trim(),
+        'cnicNumber': cnicNumber.trim(),
+        'passportNumber': passportNumber.trim(),
+        'visaCategory': visaCategory,
+        'destinationCountry': destinationCountry,
+        'assignedConsultantIds': assignedConsultantIds,
+      });
+
+      // If unauthorized (token missing or expired), re-authenticate and retry once
+      if (res['statusCode'] == 401 ||
+          (res['message']?.toString().contains('Not authorized') ?? false)) {
+        apiClient.setAuthToken(null);
+        final reAuthed = await ensureAuthenticated();
+        if (reAuthed) {
+          res = await apiClient.postJson('/api/clients', {
+            'fullName': fullName.trim(),
+            'email': email.trim().toLowerCase(),
+            'phone': phone.trim(),
+            'cnicNumber': cnicNumber.trim(),
+            'passportNumber': passportNumber.trim(),
+            'visaCategory': visaCategory,
+            'destinationCountry': destinationCountry,
+            'assignedConsultantIds': assignedConsultantIds,
+          });
+        }
+      }
+
+      if (res['success'] == true) {
+        final appJson = res['application'] as Map<String, dynamic>;
+        final invJson = res['invitation'] as Map<String, dynamic>;
+
+        final caseCode =
+            appJson['caseCode']?.toString() ?? 'VA-EU-2026-LIVE';
+        final token = invJson['inviteToken']?.toString() ?? 'VA-LIVE';
+        final otp = invJson['inviteOtp']?.toString() ?? '000000';
+        final link = invJson['activationLink']?.toString() ?? '';
+
+        await syncClientsFromBackend();
+
+        final inviteMap = {
+          'to': email.trim(),
+          'clientName': fullName.trim(),
+          'token': token,
+          'otp': otp,
+          'link': link,
+          'caseCode': caseCode,
+          'email': email.trim(),
+        };
+        sentInvitationEmails.insert(0, inviteMap);
+        notifyListeners();
+        return inviteMap;
+      }
+
+      // API failed — return error, do NOT silently save to RAM
+      final errMsg = res['networkError'] == true
+          ? 'Backend server not reachable. Make sure Node.js server is running on port 5000.'
+          : res['message']?.toString() ??
+              'Failed to save client to database. Check server logs.';
+      return {'error': errMsg};
+    }
+
+    // 2. Local fallback
     final now = DateTime.now();
     final clientId = 'cli-${now.millisecondsSinceEpoch}';
     final token = 'VA-${1000 + (_users.length * 73) % 8999}';
@@ -367,6 +688,120 @@ class AppState extends ChangeNotifier {
       'link': inviteLink,
       'caseCode': caseCode,
     };
+  }
+
+  /// Sync clients and their applications from MongoDB
+  Future<void> syncClientsFromBackend() async {
+    if (!apiConfig.useLiveBackend) return;
+    try {
+      await ensureAuthenticated();
+      var res = await apiClient.getJson('/api/clients');
+      if (res['statusCode'] == 401 ||
+          (res['message']?.toString().contains('Not authorized') ?? false)) {
+        apiClient.setAuthToken(null);
+        final reAuthed = await ensureAuthenticated();
+        if (reAuthed) {
+          res = await apiClient.getJson('/api/clients');
+        }
+      }
+      if (res['success'] == true && res['clients'] is List) {
+        final rawList = res['clients'] as List;
+        for (final item in rawList) {
+          final c = item as Map<String, dynamic>;
+          final cId = c['_id']?.toString() ?? c['id']?.toString() ?? '';
+          final cEmail = c['email']?.toString() ?? '';
+          final cName = c['fullName']?.toString() ?? '';
+
+          final existingIdx = _users.indexWhere(
+              (u) => u.email.toLowerCase() == cEmail.toLowerCase());
+          final userObj = AppUser(
+            id: cId,
+            fullName: cName,
+            email: cEmail,
+            role: UserRole.client,
+            phone: c['phone']?.toString() ?? '',
+            cnicNumber: c['cnicNumber']?.toString(),
+            passportNumber: c['passportNumber']?.toString(),
+            isActive: c['isActive'] == true,
+            inviteToken: c['inviteToken']?.toString(),
+            inviteOtp: c['inviteOtp']?.toString(),
+          );
+
+          if (existingIdx != -1) {
+            _users[existingIdx] = userObj;
+          } else {
+            _users.add(userObj);
+          }
+
+          if (c['application'] != null) {
+            _syncApplicationFromJson(c['application'] as Map<String, dynamic>);
+          }
+        }
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  void _syncApplicationFromJson(Map<String, dynamic> appJson) {
+    final appId = appJson['_id']?.toString() ??
+        appJson['id']?.toString() ??
+        'app-${DateTime.now().millisecondsSinceEpoch}';
+    final caseCode =
+        appJson['caseCode']?.toString() ?? 'VA-EU-2026-LIVE';
+    final clientId = appJson['clientId']?.toString() ?? '';
+    final clientName = appJson['clientName']?.toString() ?? 'Client';
+    final clientEmail = appJson['clientEmail']?.toString() ?? '';
+    final visaCategory = appJson['category']?.toString() ?? 'Study Visa';
+    final destinationCountry =
+        appJson['destinationCountry']?.toString() ?? 'Germany';
+    final currentStageKey =
+        appJson['currentStageKey']?.toString() ?? 'FILE_CHECKING';
+
+    List<String> assigned = [];
+    if (appJson['assignedConsultantIds'] is List) {
+      assigned = (appJson['assignedConsultantIds'] as List)
+          .map((id) => id.toString())
+          .toList();
+    }
+
+    final now = DateTime.now();
+    final stages = AppConstants.workflowStages.map((s) {
+      return ApplicationStageState(
+        stageKey: s.key,
+        title: s.title,
+        urduTitle: s.urduTitle,
+        status: s.key == currentStageKey
+            ? StageStatus.inProgress
+            : StageStatus.pending,
+        notes: '',
+        updatedAt: now,
+        updatedBy: 'Consultant',
+      );
+    }).toList();
+
+    final app = VisaApplication(
+      id: appId,
+      caseCode: caseCode,
+      clientId: clientId,
+      clientName: clientName,
+      clientEmail: clientEmail,
+      visaCategory: visaCategory,
+      destinationCountry: destinationCountry,
+      assignedConsultantIds: assigned,
+      currentStageKey: currentStageKey,
+      stages: stages,
+      stageHistory: [],
+      auditLogs: [],
+      createdAt: now,
+    );
+
+    final idx = _applications
+        .indexWhere((a) => a.id == appId || a.caseCode == caseCode);
+    if (idx != -1) {
+      _applications[idx] = app;
+    } else {
+      _applications.insert(0, app);
+    }
   }
 
   void updateAssignedConsultants(String appId, List<String> consultantIds) {

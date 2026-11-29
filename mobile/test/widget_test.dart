@@ -48,7 +48,7 @@ void main() {
     (WidgetTester tester) async {
       final state = AppState();
       addTearDown(state.dispose);
-      state.quickDemoLogin(UserRole.client);
+      await state.quickDemoLogin(UserRole.client);
 
       await tester.pumpWidget(
         ChangeNotifierProvider.value(
@@ -89,13 +89,13 @@ void main() {
     },
   );
 
-  test('AppState business flows: invite/activate, AI verification, consultant edit, chat & stages', () {
+  test('AppState business flows: invite/activate, AI verification, consultant edit, chat & stages', () async {
     final state = AppState();
     addTearDown(state.dispose);
-    state.quickDemoLogin(UserRole.consultant);
+    await state.quickDemoLogin(UserRole.consultant);
 
     // 1. Consultant creates client & sends invite
-    final invite = state.createClientAndApplication(
+    final invite = await state.createClientAndApplication(
       fullName: 'Zainab Fatima',
       email: 'zainab@example.com',
       phone: '+92 301 1234567',
@@ -109,7 +109,7 @@ void main() {
     expect(invite['otp']!.length, 6);
 
     // 2. Client activates via email link & OTP and sets password
-    final err = state.activateClientAccount(
+    final err = await state.activateClientAccount(
       emailOrToken: invite['email']!,
       otp: invite['otp']!,
       newPassword: 'strongPassword1',

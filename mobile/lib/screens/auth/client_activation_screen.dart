@@ -30,13 +30,13 @@ class _ClientActivationScreenState extends State<ClientActivationScreen> {
     super.dispose();
   }
 
-  void _activate() {
+  Future<void> _activate() async {
     if (_passwordCtrl.text.trim() != _confirmCtrl.text.trim()) {
       setState(() => _error = 'Passwords do not match.');
       return;
     }
     final state = context.read<AppState>();
-    final err = state.activateClientAccount(
+    final err = await state.activateClientAccount(
       emailOrToken: _tokenOrEmailCtrl.text,
       otp: _otpCtrl.text,
       newPassword: _passwordCtrl.text,
@@ -45,6 +45,7 @@ class _ClientActivationScreenState extends State<ClientActivationScreen> {
       setState(() => _error = err);
       return;
     }
+    if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const ClientShell()),
       (_) => false,

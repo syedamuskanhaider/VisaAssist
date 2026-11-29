@@ -24,7 +24,7 @@ class ConsultantDashboardScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
     final s = AppStrings(state.isUrdu);
-    final apps = state.applications;
+    final apps = state.visibleApplications;
     final handoffs = state.chatbotHandoffs.where((h) => !h.isResolved).toList();
 
     return ListView(
