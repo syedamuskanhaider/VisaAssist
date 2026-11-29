@@ -167,35 +167,46 @@ class AppState extends ChangeNotifier {
   // --- Authentication & Client Activation (FR-05, FR-06, FR-07) ---
 
   /// Ensures a valid JWT authentication token exists for backend calls.
-  /// If missing or expired, automatically logs in with the current user or lead consultant credentials.
+  /// 1. If token already in memory → return true immediately.
+  /// 2. Try restoring from SharedPreferences → validate with /api/auth/me.
+  /// 3. If currentUser has stored password → try re-login.
+  /// 4. Otherwise return false → caller should redirect to login screen.
   Future<bool> ensureAuthenticated() async {
     if (!apiConfig.useLiveBackend) return true;
+
+    // Step 1: Token already in memory
     if (apiClient.jwtToken != null && apiClient.jwtToken!.isNotEmpty) {
       return true;
     }
 
-    // Attempt to restore token from storage
+    // Step 2: Restore from SharedPreferences and verify with /me
     await apiClient.initToken();
     if (apiClient.jwtToken != null && apiClient.jwtToken!.isNotEmpty) {
-      return true;
+      try {
+        final meRes = await apiClient.getJson('/api/auth/me');
+        if (meRes['success'] == true) return true;
+      } catch (_) {}
+      // Token was invalid/expired — clear it
+      apiClient.setAuthToken(null);
     }
 
-    // Auto-login with the active user or lead consultant credentials
-    final email = currentUser?.email ?? 'muskan@visaassist.pk';
-    final password = currentUser?.password ?? 'password123';
+    // Step 3: Re-login if we have stored credentials
+    final email = currentUser?.email;
+    final password = currentUser?.password;
+    if (email != null && email.isNotEmpty && password != null && password.isNotEmpty) {
+      try {
+        final res = await apiClient.postJson('/api/auth/login', {
+          'email': email.trim().toLowerCase(),
+          'password': password,
+        });
+        if (res['success'] == true && res['token'] != null) {
+          apiClient.setAuthToken(res['token'] as String);
+          return true;
+        }
+      } catch (_) {}
+    }
 
-    try {
-      final res = await apiClient.postJson('/api/auth/login', {
-        'email': email.trim().toLowerCase(),
-        'password': password,
-      });
-
-      if (res['success'] == true && res['token'] != null) {
-        final token = res['token'] as String;
-        apiClient.setAuthToken(token);
-        return true;
-      }
-    } catch (_) {}
+    // Step 4: No way to authenticate — user must log in again
     return false;
   }
 
@@ -499,7 +510,10 @@ class AppState extends ChangeNotifier {
   }) async {
     // 1. Live Backend API integration — NO silent fallback
     if (apiConfig.useLiveBackend) {
-      await ensureAuthenticated();
+      final authed = await ensureAuthenticated();
+      if (!authed) {
+        return {'error': 'Session expired. Please log in again.', 'sessionExpired': 'true'};
+      }
 
       var res = await apiClient.postJson('/api/clients', {
         'fullName': fullName.trim(),

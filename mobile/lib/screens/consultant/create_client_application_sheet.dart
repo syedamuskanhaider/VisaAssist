@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../models/user_model.dart';
+import '../../screens/auth/login_screen.dart';
 import '../../services/app_state.dart';
 
 /// Consultant creates client profile, selects Visa Category + EU Country,
@@ -74,6 +75,15 @@ class _CreateClientApplicationSheetState
 
     // ── Error from backend ──────────────────────────────────────────────────
     if (invite.containsKey('error')) {
+      // Session expired → go back to login
+      if (invite['sessionExpired'] == 'true') {
+        Navigator.pop(context); // close sheet
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const LoginScreen()),
+          (_) => false,
+        );
+        return;
+      }
       showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
